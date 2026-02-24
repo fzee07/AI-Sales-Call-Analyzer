@@ -1,32 +1,85 @@
 // ============================================================
-// Analysis Service — 4-Step AI Pipeline (Steps 2, 3, 4)
+// Analysis Service — 3-Step AI Pipeline (Steps 2, 3, 4)
 // ============================================================
-// Step 1 (Whisper) already happened in call.service.ts
 //
+// THE HEART OF THE APPLICATION
+//
+// Step 1 (Gemini transcription) already happened in call.service.ts.
 // This file handles the remaining 3 steps:
 //
 //   Step 2: Transcript → Gemini → Objections + Sentiment + Segments
 //   Step 3: Extractions → Gemini → Performance Score + Rubric Feedback
 //   Step 4: Score + Context → Gemini → Follow-up Email
 //
-// NEW CONCEPT: LONGER PROMPT CHAINS
+// ── PROMPT CHAINING (KEY AI PATTERN) ──
 //
-// In Project 3, you chained 2 steps. Here you chain 3 steps
-// (4 total including Whisper). Each step produces data that
-// the next step needs. If you tried to do this in ONE prompt,
-// the AI would lose focus and produce inconsistent results.
+// WHY NOT DO EVERYTHING IN ONE PROMPT?
+//   You COULD ask Gemini to extract, score, AND write an email in
+//   one massive prompt. But this produces worse results because:
 //
-// Each step has:
-//   - Clear input (what it receives)
-//   - Clear output (what it produces)
-//   - Low temperature (0.2-0.3) for consistent JSON output
+//   1. FOCUS: Each step has a specific role (analyst, evaluator, writer).
+//      Giving the AI one clear job produces better output than asking
+//      it to juggle multiple tasks simultaneously.
+//
+//   2. CONTEXT BUILDING: Step 3 uses Step 2's output as input.
+//      The scoring is more accurate when the AI can see the structured
+//      extraction rather than re-analyzing raw text.
+//
+//   3. RELIABILITY: If Step 2 fails (bad JSON), you know exactly where
+//      the problem is. With one big prompt, debugging is harder.
+//
+//   4. TEMPERATURE CONTROL: Extraction and scoring need low temperature
+//      (0.2) for consistency, but email writing needs moderate temperature
+//      (0.5) for natural-sounding language. One prompt can't have both.
+//
+// ── TEMPERATURE EXPLAINED ──
+//
+//   Temperature controls how "creative" or "random" the AI's output is:
+//     0.0 → Most deterministic (same input → nearly same output every time)
+//     0.2 → Low randomness (good for structured data, JSON, analysis)
+//     0.5 → Moderate (good for natural language with some creativity)
+//     1.0 → High randomness (good for creative writing, brainstorming)
+//     2.0 → Maximum randomness (often incoherent, rarely used)
+//
+//   For JSON output, LOW temperature is critical. Higher temperatures
+//   can cause the AI to "get creative" with JSON structure, adding
+//   unexpected fields or formatting.
+//
+// ── JSON EXTRACTION PATTERN ──
+//
+//   Each step uses this pattern to get clean JSON from the AI:
+//     1. Prompt says "Respond ONLY in valid JSON" with an example
+//     2. Strip markdown code fences (```json ... ```) that Gemini sometimes adds
+//     3. JSON.parse() the cleaned string
+//     4. Use || fallbacks for missing fields (defensive programming)
+//
+//   The .replace(/```json\s*/g, "").replace(/```\s*/g, "") handles
+//   cases where Gemini wraps its JSON response in markdown code blocks,
+//   which happens inconsistently.
 // ============================================================
 
 import ai, { CHAT_MODEL } from "../../config/gemini";
 import Analysis from "./analysis.model";
 import Call from "../call/call.model";
 
-// ── Default scoring rubric ──
+// ── DEFAULT SCORING RUBRIC ─────────────────────────────────
+// This rubric defines HOW the AI evaluates a sales call.
+// Each category has a weight (percentage of the total score).
+// All weights sum to 100%.
+//
+// WHY THESE SPECIFIC CATEGORIES?
+//   These are standard sales call evaluation criteria used by
+//   sales managers and training programs:
+//     - Opening & Rapport (15%): First impressions matter
+//     - Discovery (20%): Understanding the customer's needs
+//     - Product Presentation (20%): Showing the solution
+//     - Objection Handling (25%): Highest weight — this is where
+//       deals are won or lost
+//     - Closing (15%): Asking for the sale / next step
+//     - Professionalism (5%): Baseline behavior expectation
+//
+// The rubric is hardcoded here but could be made configurable
+// per user (see IRubric type in types/index.ts).
 const DEFAULT_RUBRIC = [
   { name: "Opening & Rapport", weight: 15, description: "How well the rep opened the conversation and built initial rapport" },
   { name: "Discovery & Needs Assessment", weight: 20, description: "How effectively the rep identified customer needs and pain points" },
@@ -38,8 +91,22 @@ const DEFAULT_RUBRIC = [
 
 /**
  * Run the full analysis pipeline on a transcribed call
+ *
+ * PREREQUISITES:
+ *   - The call must exist and belong to the user
+ *   - The call must have status "ready" (transcription complete)
+ *   - The transcript must be at least 50 characters
+ *
+ * EXECUTION TIME:
+ *   This function makes 3 sequential API calls to Gemini.
+ *   Each call takes 3-10 seconds, so total time is ~10-30 seconds.
  */
 export const analyzeCall = async (callId: string, userId: string) => {
+  // ── Validate the call exists and is ready for analysis ──
+  // We check three things in one query:
+  //   1. _id matches the requested call
+  //   2. user matches the authenticated user (authorization)
+  //   3. status is "ready" (transcription completed successfully)
   const call = await Call.findOne({ _id: callId, user: userId, status: "ready" });
   if (!call) throw new Error("Call not found or not yet transcribed");
   if (!call.transcript || call.transcript.length < 50) {
@@ -49,7 +116,24 @@ export const analyzeCall = async (callId: string, userId: string) => {
   console.log(`[Analysis Pipeline] Starting 3-step analysis for call ${callId}`);
 
   // ══════════════════════════════════════════════════════════
-  // STEP 2: Extract objections, sentiment, and call segments
+  // STEP 2: EXTRACTION — Analyze the transcript
+  // ══════════════════════════════════════════════════════════
+  //
+  // INPUT:  Raw transcript text
+  // OUTPUT: Structured JSON with segments, objections, sentiment
+  //
+  // PROMPT ENGINEERING TECHNIQUES USED:
+  //   1. ROLE ASSIGNMENT: "You are an expert sales call analyst"
+  //      Telling the AI to "be" an expert improves output quality.
+  //
+  //   2. STRUCTURED OUTPUT: We provide an exact JSON schema example.
+  //      This tells Gemini exactly what structure we expect.
+  //
+  //   3. ENUMERATED VALUES: We list allowed values for category,
+  //      severity, sentiment. This constrains the AI's choices.
+  //
+  //   4. "Respond ONLY in valid JSON": Prevents the AI from adding
+  //      explanatory text around the JSON.
   // ══════════════════════════════════════════════════════════
   console.log("[Analysis Pipeline] Step 2: Extraction...");
 
@@ -97,11 +181,35 @@ Respond ONLY in valid JSON:
     config: { temperature: 0.2 },
   });
 
+  // ── Clean and parse Gemini's JSON response ──
+  // Gemini sometimes wraps JSON in markdown code fences:
+  //   ```json
+  //   { "segments": [...] }
+  //   ```
+  // We strip those before parsing. The || "{}" fallback prevents
+  // JSON.parse from crashing on an empty response.
   const step2Raw = (step2Response.text || "{}").replace(/```json\s*/g, "").replace(/```\s*/g, "").trim();
   const step2Data = JSON.parse(step2Raw);
 
   // ══════════════════════════════════════════════════════════
-  // STEP 3: Score performance using rubric
+  // STEP 3: SCORING — Evaluate performance against rubric
+  // ══════════════════════════════════════════════════════════
+  //
+  // INPUT:  Transcript + Step 2's extraction results
+  // OUTPUT: Scores per category + strengths + improvements
+  //
+  // WHY PASS BOTH TRANSCRIPT AND STEP 2 OUTPUT?
+  //   The transcript gives the AI the raw conversation to reference.
+  //   Step 2's output gives it a pre-analyzed summary, so it doesn't
+  //   have to re-do the extraction work. This produces more consistent
+  //   scoring because the AI is evaluating structured insights, not
+  //   re-interpreting raw text (which could yield different segments).
+  //
+  // THE RUBRIC AS A PROMPT:
+  //   We convert the rubric array into a human-readable format:
+  //     "- Opening & Rapport (15% weight): How well the rep..."
+  //   This tells the AI exactly what to evaluate and how much
+  //   each category matters to the total score.
   // ══════════════════════════════════════════════════════════
   console.log("[Analysis Pipeline] Step 3: Scoring...");
 
@@ -149,7 +257,23 @@ Respond ONLY in valid JSON:
   const step3Data = JSON.parse(step3Raw);
 
   // ══════════════════════════════════════════════════════════
-  // STEP 4: Generate follow-up email
+  // STEP 4: EMAIL GENERATION — Create a follow-up email
+  // ══════════════════════════════════════════════════════════
+  //
+  // INPUT:  Sentiment, score, objections, strengths, segment summaries
+  // OUTPUT: A ready-to-send follow-up email
+  //
+  // WHY HIGHER TEMPERATURE (0.5)?
+  //   Steps 2 and 3 need strict, consistent JSON (temperature 0.2).
+  //   But an email should sound natural, not robotic. Temperature 0.5
+  //   gives Gemini enough creativity to write engaging prose while
+  //   still following the prompt's structure.
+  //
+  // NOTE: We DON'T pass the full transcript to Step 4.
+  //   The email only needs high-level context (what was discussed,
+  //   what objections came up, what went well). Passing the full
+  //   transcript would waste tokens and might cause the AI to
+  //   include too much detail in the email.
   // ══════════════════════════════════════════════════════════
   console.log("[Analysis Pipeline] Step 4: Follow-up email...");
 
@@ -186,23 +310,33 @@ Respond ONLY in valid JSON:
   const step4Data = JSON.parse(step4Raw);
 
   // ══════════════════════════════════════════════════════════
-  // SAVE COMPLETE ANALYSIS
+  // SAVE COMPLETE ANALYSIS TO DATABASE
+  // ══════════════════════════════════════════════════════════
+  // All 3 steps are done. We now create a single Analysis document
+  // containing everything. The || fallbacks ensure we store valid
+  // defaults even if Gemini's response was missing a field.
+  //
+  // WHY CREATE, NOT UPDATE?
+  //   Unlike call.service.ts (which creates first, then updates),
+  //   here we only create the document AFTER all steps succeed.
+  //   If any step fails, no partial analysis is saved — the error
+  //   propagates to the controller and the user gets an error response.
   // ══════════════════════════════════════════════════════════
   console.log("[Analysis Pipeline] All steps complete. Saving...");
 
   const analysis = await Analysis.create({
     user: userId,
     call: callId,
-    // Step 2
+    // Step 2 results
     segments: step2Data.segments || [],
     objections: step2Data.objections || [],
     overallSentiment: step2Data.overallSentiment || "neutral",
-    // Step 3
+    // Step 3 results
     totalScore: step3Data.totalScore || 0,
     scoreBreakdown: step3Data.scoreBreakdown || [],
     strengths: step3Data.strengths || [],
     improvements: step3Data.improvements || [],
-    // Step 4
+    // Step 4 results
     followUpEmail: {
       subject: step4Data.subject || "",
       body: step4Data.body || "",
@@ -217,6 +351,22 @@ Respond ONLY in valid JSON:
 
 /**
  * Get all analyses for a user
+ *
+ * MONGOOSE FEATURES USED:
+ *
+ * .populate("call", "originalFileName duration status")
+ *   Populate replaces the call ObjectId with the actual Call document,
+ *   but ONLY includes the specified fields. Without populate, the
+ *   response would have: call: "64a1b2c3..." (just an ID).
+ *   With populate: call: { originalFileName: "meeting.mp3", duration: "~5 min", status: "ready" }
+ *
+ *   This is MongoDB's version of a SQL JOIN. It runs a second query
+ *   behind the scenes to fetch the referenced documents.
+ *
+ * .select("totalScore overallSentiment followUpEmail.subject createdAt")
+ *   Only return these specific fields. For a list view, you don't need
+ *   the full segments, objections, and score breakdown — just enough
+ *   to show a summary card.
  */
 export const getUserAnalyses = async (userId: string) => {
   return Analysis.find({ user: userId })
@@ -227,6 +377,15 @@ export const getUserAnalyses = async (userId: string) => {
 
 /**
  * Get full analysis details
+ *
+ * This returns EVERYTHING — all segments, objections, scores, email,
+ * AND the call's transcript (via populate). Used when the user clicks
+ * into a specific analysis to see the full report.
+ *
+ * .populate("call", "originalFileName duration transcript")
+ *   Note we include "transcript" here (unlike the list endpoint).
+ *   This lets the frontend show the analysis alongside the
+ *   original transcript for context.
  */
 export const getAnalysisById = async (analysisId: string, userId: string) => {
   const analysis = await Analysis.findOne({ _id: analysisId, user: userId })
