@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Sales Call Analyzer — Architecture Guide</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg:#060609; --card:#0c0c16; --hover:#141428;
+      --red:#f43f5e; --amber:#f59e0b; --emerald:#10b981; --blue:#3b82f6; --violet:#8b5cf6;
+      --text:#e2e2f0; --text2:#7a7a9e; --dim:#3d3d5c; --border:#16162a;
+    }
+    *{margin:0;padding:0;box-sizing:border-box}
+    body{background:var(--bg);color:var(--text);font-family:'Plus Jakarta Sans',sans-serif;line-height:1.7;overflow-x:hidden}
+    .mono{font-family:'IBM Plex Mono',monospace}
+
+    .hero{min-height:100vh;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:2rem;position:relative;overflow:hidden}
+    .hero::before{content:'';position:absolute;width:500px;height:500px;background:radial-gradient(circle,rgba(244,63,94,.1) 0%,transparent 70%);top:-180px;right:-100px;animation:d 9s ease-in-out infinite}
+    .hero::after{content:'';position:absolute;width:400px;height:400px;background:radial-gradient(circle,rgba(245,158,11,.08) 0%,transparent 70%);bottom:-150px;left:-80px;animation:d 11s ease-in-out infinite reverse}
+    @keyframes d{0%,100%{transform:translate(0,0)}50%{transform:translate(20px,-30px)}}
+    .badge{display:inline-block;padding:5px 14px;border:1px solid var(--red);border-radius:50px;font-size:.68rem;letter-spacing:3px;text-transform:uppercase;color:var(--red);margin-bottom:1.8rem;z-index:1;position:relative}
+    .hero h1{font-size:clamp(2rem,5vw,4.2rem);font-weight:800;line-height:1.1;margin-bottom:1rem;z-index:1;position:relative}
+    .hero h1 .c1{color:var(--red)} .hero h1 .c2{color:var(--amber)}
+    .hero p{font-size:1.05rem;color:var(--text2);max-width:600px;margin-bottom:2rem;z-index:1;position:relative}
+
+    section{max-width:1050px;margin:0 auto;padding:5rem 2rem}
+    .sn{font-family:'IBM Plex Mono',monospace;font-size:.7rem;color:var(--red);letter-spacing:4px;text-transform:uppercase;margin-bottom:.4rem}
+    .st{font-size:clamp(1.5rem,3.5vw,2.4rem);font-weight:700;margin-bottom:.7rem}
+    .ss{color:var(--text2);font-size:.98rem;max-width:660px;margin-bottom:2.2rem}
+
+    /* Pipeline */
+    .pipeline{display:flex;flex-direction:column;gap:0}
+    .pip{display:flex;align-items:flex-start;gap:18px;padding:1.2rem 0;opacity:0;transform:translateY(12px);animation:fu .5s ease forwards}
+    .pip:nth-child(1){animation-delay:.1s}.pip:nth-child(2){animation-delay:.2s}.pip:nth-child(3){animation-delay:.3s}.pip:nth-child(4){animation-delay:.4s}
+    @keyframes fu{to{opacity:1;transform:translateY(0)}}
+    .pip-line{display:flex;flex-direction:column;align-items:center;min-width:42px}
+    .pip-dot{width:42px;height:42px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:'IBM Plex Mono',monospace;font-size:.78rem;font-weight:700;flex-shrink:0}
+    .pip-dot.r{background:rgba(244,63,94,.12);color:var(--red);border:2px solid var(--red)}
+    .pip-dot.a{background:rgba(245,158,11,.12);color:var(--amber);border:2px solid var(--amber)}
+    .pip-dot.e{background:rgba(16,185,129,.12);color:var(--emerald);border:2px solid var(--emerald)}
+    .pip-dot.b{background:rgba(59,130,246,.12);color:var(--blue);border:2px solid var(--blue)}
+    .pip-wire{width:2px;min-height:14px;flex-grow:1;background:var(--border)}
+    .pip-body h3{font-size:1rem;font-weight:600;margin-bottom:2px}
+    .pip-body p{color:var(--text2);font-size:.88rem}
+    .tag{display:inline-block;padding:2px 8px;border-radius:4px;font-size:.68rem;font-family:'IBM Plex Mono',monospace;margin-top:4px;margin-right:3px}
+    .tag.whisper{background:rgba(244,63,94,.1);color:var(--red)}
+    .tag.gemini{background:rgba(245,158,11,.1);color:var(--amber)}
+    .tag.mongo{background:rgba(16,185,129,.1);color:var(--emerald)}
+    .tag.multer{background:rgba(59,130,246,.1);color:var(--blue)}
+
+    /* Compare */
+    .grid2{display:grid;grid-template-columns:1fr 1fr;gap:1.6rem;margin-top:1.6rem}
+    @media(max-width:700px){.grid2{grid-template-columns:1fr}}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1.6rem;transition:all .3s;position:relative;overflow:hidden}
+    .card::before{content:'';position:absolute;top:0;left:0;right:0;height:3px}
+    .card.s1::before{background:linear-gradient(90deg,var(--red),transparent)}
+    .card.s2::before{background:linear-gradient(90deg,var(--amber),transparent)}
+    .card:hover{border-color:var(--dim);transform:translateY(-2px)}
+    .card h3{font-size:1.05rem;margin-bottom:.2rem}
+    .card .lb{font-size:.68rem;text-transform:uppercase;letter-spacing:2px;margin-bottom:.7rem}
+    .card.s1 .lb{color:var(--red)}.card.s2 .lb{color:var(--amber)}
+    .card ul{list-style:none;display:flex;flex-direction:column;gap:5px}
+    .card li{color:var(--text2);font-size:.85rem;padding-left:14px;position:relative}
+    .card li::before{content:'›';position:absolute;left:0;font-weight:700}
+    .card.s1 li::before{color:var(--red)}.card.s2 li::before{color:var(--amber)}
+
+    /* Code */
+    .cb{background:#08080e;border:1px solid var(--border);border-radius:10px;overflow:hidden;margin:1.3rem 0}
+    .cb .h{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-bottom:1px solid var(--border);background:rgba(255,255,255,.012)}
+    .cb .l{font-family:'IBM Plex Mono',monospace;font-size:.66rem;color:var(--red);letter-spacing:1px}
+    .cb .f{font-family:'IBM Plex Mono',monospace;font-size:.66rem;color:var(--dim)}
+    .cb pre{padding:12px 16px;font-family:'IBM Plex Mono',monospace;font-size:.74rem;line-height:1.8;color:var(--text2);overflow-x:auto}
+    .kw{color:var(--violet)}.fn{color:var(--amber)}.str{color:var(--emerald)}.cmt{color:var(--dim);font-style:italic}
+
+    /* Scoring Visual */
+    .score-bar{display:flex;align-items:center;gap:10px;margin:8px 0}
+    .score-label{min-width:180px;font-size:.82rem;color:var(--text2)}
+    .score-track{flex:1;height:8px;background:var(--border);border-radius:4px;overflow:hidden}
+    .score-fill{height:100%;border-radius:4px;transition:width 1s ease}
+
+    /* Table */
+    .rt{width:100%;border-collapse:collapse;margin-top:1.2rem}
+    .rt th{text-align:left;padding:9px 12px;font-size:.68rem;text-transform:uppercase;letter-spacing:2px;color:var(--dim);border-bottom:1px solid var(--border)}
+    .rt td{padding:9px 12px;border-bottom:1px solid rgba(22,22,42,.5);font-size:.85rem}
+    .rt tr:hover td{background:rgba(255,255,255,.012)}
+    .mb{display:inline-block;padding:2px 8px;border-radius:4px;font-family:'IBM Plex Mono',monospace;font-size:.68rem;font-weight:700}
+    .mb.post{background:rgba(244,63,94,.1);color:var(--red)}.mb.get{background:rgba(16,185,129,.1);color:var(--emerald)}.mb.del{background:rgba(244,63,94,.08);color:var(--red)}
+    .rp{font-family:'IBM Plex Mono',monospace;font-size:.78rem;color:var(--text)}
+    .rd{color:var(--text2)}
+
+    footer{text-align:center;padding:3rem 2rem;color:var(--dim);font-size:.8rem;border-top:1px solid var(--border)}
+  </style>
+</head>
+<body>
+
+  <div class="hero">
+    <span class="badge mono">Project 4 — Architecture Guide</span>
+    <h1>AI <span class="c1">Sales Call</span><br><span class="c2">Analyzer</span> Engine</h1>
+    <p>Upload a sales call recording → Whisper transcribes → Gemini extracts objections & sentiment → scores performance → auto-generates follow-up email. Multi-provider 4-step AI pipeline.</p>
+  </div>
+
+  <!-- SECTION 1: MULTI-PROVIDER -->
+  <section>
+    <div class="sn mono">01 — New Concept</div>
+    <h2 class="st">Multi-Provider Architecture</h2>
+    <p class="ss">For the first time, this project uses TWO AI providers. Each does what it's best at — Whisper for audio, Gemini for text analysis. Production AI systems almost always mix providers.</p>
+
+    <div class="grid2">
+      <div class="card s1">
+        <div class="lb mono">OpenAI Whisper</div>
+        <h3>Audio → Text</h3>
+        <ul>
+          <li>Industry-standard speech-to-text</li>
+          <li>Handles accents, noise, multiple speakers</li>
+          <li>Supports MP3, WAV, M4A, WebM</li>
+          <li>Up to 25MB audio files</li>
+          <li>Used ONLY for Step 1 (transcription)</li>
+        </ul>
+      </div>
+      <div class="card s2">
+        <div class="lb mono">Google Gemini</div>
+        <h3>Text → Intelligence</h3>
+        <ul>
+          <li>Extraction: objections, sentiment, segments</li>
+          <li>Scoring: rubric-based performance evaluation</li>
+          <li>Generation: follow-up email with context</li>
+          <li>Used for Steps 2, 3, and 4</li>
+          <li>Cost-effective for text analysis</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: 4-STEP PIPELINE -->
+  <section>
+    <div class="sn mono">02 — The Pipeline</div>
+    <h2 class="st">4-Step AI Chain</h2>
+    <p class="ss">The longest prompt chain across all 5 projects. Each step produces structured data that feeds the next step.</p>
+
+    <div class="pipeline">
+      <div class="pip">
+        <div class="pip-line"><div class="pip-dot r">01</div><div class="pip-wire"></div></div>
+        <div class="pip-body">
+          <h3>Transcribe Audio</h3>
+          <p>Upload audio file (MP3/WAV/M4A) → Whisper API → Full text transcript. The audio buffer is converted to a File object and sent to OpenAI's transcription endpoint.</p>
+          <span class="tag whisper">OpenAI Whisper</span><span class="tag multer">Multer</span>
+        </div>
+      </div>
+      <div class="pip">
+        <div class="pip-line"><div class="pip-dot a">02</div><div class="pip-wire"></div></div>
+        <div class="pip-body">
+          <h3>Extract Objections & Sentiment</h3>
+          <p>Send transcript to Gemini → Extract call segments (opening/pitch/objection handling/closing), identify every customer objection with severity and handling quality, determine overall sentiment.</p>
+          <span class="tag gemini">Gemini</span>
+        </div>
+      </div>
+      <div class="pip">
+        <div class="pip-line"><div class="pip-dot e">03</div><div class="pip-wire"></div></div>
+        <div class="pip-body">
+          <h3>Score Performance</h3>
+          <p>Feed transcript + Step 2 extractions to Gemini → Score against 6-category rubric (Opening, Discovery, Presentation, Objection Handling, Closing, Professionalism) → Identify strengths and improvements.</p>
+          <span class="tag gemini">Gemini</span><span class="tag mongo">Configurable Rubric</span>
+        </div>
+      </div>
+      <div class="pip">
+        <div class="pip-line"><div class="pip-dot b">04</div></div>
+        <div class="pip-body">
+          <h3>Generate Follow-Up Email</h3>
+          <p>Feed call context + score + objections to Gemini → Generate a personalized follow-up email that references specific discussion points, addresses unresolved objections, and includes a clear CTA.</p>
+          <span class="tag gemini">Gemini</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3: SCORING RUBRIC -->
+  <section>
+    <div class="sn mono">03 — Scoring Engine</div>
+    <h2 class="st">Configurable Rubric</h2>
+    <p class="ss">The scoring isn't random — it follows a weighted rubric. Each category has a percentage weight, and the total score is calculated accordingly.</p>
+
+    <div class="score-bar"><span class="score-label">Objection Handling</span><div class="score-track"><div class="score-fill" style="width:25%;background:var(--red)"></div></div><span class="mono" style="font-size:.75rem;color:var(--red)">25%</span></div>
+    <div class="score-bar"><span class="score-label">Discovery & Needs</span><div class="score-track"><div class="score-fill" style="width:20%;background:var(--amber)"></div></div><span class="mono" style="font-size:.75rem;color:var(--amber)">20%</span></div>
+    <div class="score-bar"><span class="score-label">Product Presentation</span><div class="score-track"><div class="score-fill" style="width:20%;background:var(--emerald)"></div></div><span class="mono" style="font-size:.75rem;color:var(--emerald)">20%</span></div>
+    <div class="score-bar"><span class="score-label">Opening & Rapport</span><div class="score-track"><div class="score-fill" style="width:15%;background:var(--blue)"></div></div><span class="mono" style="font-size:.75rem;color:var(--blue)">15%</span></div>
+    <div class="score-bar"><span class="score-label">Closing Technique</span><div class="score-track"><div class="score-fill" style="width:15%;background:var(--violet)"></div></div><span class="mono" style="font-size:.75rem;color:var(--violet)">15%</span></div>
+    <div class="score-bar"><span class="score-label">Professionalism</span><div class="score-track"><div class="score-fill" style="width:5%;background:var(--dim)"></div></div><span class="mono" style="font-size:.75rem;color:var(--dim)">5%</span></div>
+  </section>
+
+  <!-- SECTION 4: API ROUTES -->
+  <section>
+    <div class="sn mono">04 — API Endpoints</div>
+    <h2 class="st">Route Architecture</h2>
+
+    <table class="rt">
+      <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><span class="mb post">POST</span></td><td class="rp mono">/api/auth/register</td><td class="rd">Create account</td></tr>
+        <tr><td><span class="mb post">POST</span></td><td class="rp mono">/api/auth/login</td><td class="rd">Login → JWT</td></tr>
+        <tr><td><span class="mb post">POST</span></td><td class="rp mono">/api/calls</td><td class="rd">Upload audio → Whisper transcription</td></tr>
+        <tr><td><span class="mb get">GET</span></td><td class="rp mono">/api/calls</td><td class="rd">List all calls</td></tr>
+        <tr><td><span class="mb get">GET</span></td><td class="rp mono">/api/calls/:id</td><td class="rd">Get call with transcript</td></tr>
+        <tr><td><span class="mb del">DEL</span></td><td class="rp mono">/api/calls/:id</td><td class="rd">Delete call</td></tr>
+        <tr><td><span class="mb post">POST</span></td><td class="rp mono">/api/analyses</td><td class="rd">Run 3-step analysis on a call</td></tr>
+        <tr><td><span class="mb get">GET</span></td><td class="rp mono">/api/analyses</td><td class="rd">List all analyses (dashboard)</td></tr>
+        <tr><td><span class="mb get">GET</span></td><td class="rp mono">/api/analyses/:id</td><td class="rd">Full analysis details</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer>
+    <p><strong>Fzee-Tech</strong> — AI Sales Call Analyzer Architecture Guide<br>
+    <span style="font-size:.76rem">Powered by OpenAI Whisper · Google Gemini · TypeScript · MongoDB</span></p>
+  </footer>
+</body>
+</html>
